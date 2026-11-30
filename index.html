@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SYP Check-in</title>
+<script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+*{box-sizing:border-box}
+body{font-family:Arial,sans-serif;margin:0;padding:12px;background:#0f1419;color:#fff;text-align:center}
+h2{margin:6px 0 10px}
+input,button{font-size:17px;padding:11px;margin:5px;border-radius:8px;border:0}
+input{background:#fff;color:#000;max-width:92%;width:360px}
+button{background:#2d6cdf;color:#fff}
+.tabs button{background:#27303a}.tabs button.on{background:#2d6cdf}
+#res{margin:12px auto;padding:18px;border-radius:12px;font-size:22px;font-weight:bold;display:none;max-width:460px}
+.OK{background:#1b8f3a}.USED{background:#d98a00}.INVALID,.BAD_PIN{background:#c62828}
+#reader{max-width:420px;margin:auto}
+.stats{display:flex;gap:8px;justify-content:center;margin:10px 0}
+.stat{background:#1c242d;border-radius:10px;padding:10px 14px;min-width:90px}
+.stat b{display:block;font-size:26px}
+table{width:100%;border-collapse:collapse;text-align:left;font-size:14px}
+th,td{padding:8px 6px;border-bottom:1px solid #2a343f}
+.P{color:#4cd964;font-weight:bold}.A{color:#aaa}
+#wrap{max-width:700px;margin:auto}
+small{color:#789}
+</style></head><body>
+<div id="gate">
+  <h2>SYP Staff Check-in</h2>
+  <input id="url" type="hidden" value="https://script.google.com/macros/s/AKfycbw3DNVanwZ09JpQM6RGCQQ9LJQBbzgqGdJ2-6PGHrtDw6y68AOAyjDuAYfTbBpu5FwY/exec">
+  <input id="pin" type="password" placeholder="Staff PIN"><br>
+  <button onclick="unlock()">Unlock</button>
+  <div id="gerr" style="color:#ff6b6b"></div>
+  <small>PIN is saved on this phone after the first time.</small>
+</div>
+<div id="app" style="display:none"><div id="wrap">
+  <h2>SYP Check-in</h2>
+  <div class="tabs"><button id="tb1" class="on" onclick="tab(1)">Scan</button><button id="tb2" onclick="tab(2)">Live Records</button></div>
+  <div id="res"></div>
+  <div id="p1">
+    <button onclick="startCam()">Start Camera Scanner</button>
+    <div id="reader"></div>
+    <input id="manual" placeholder="Or type Registration ID (SYP-XXXXXXXX)">
+    <button onclick="check(document.getElementById('manual').value)">Verify</button>
+  </div>
+  <div id="p2" style="display:none">
+    <div class="stats">
+      <div class="stat"><b id="sp">0</b>Paid</div>
+      <div class="stat"><b id="sc" style="color:#4cd964">0</b>Present</div>
+      <div class="stat"><b id="sa">0</b>Absent</div>
+    </div>
+    <input id="q" placeholder="Search name or ID" oninput="draw()">
+    <table><thead><tr><th>Name</th><th>ID</th><th>Status</th><th>Time</th></tr></thead><tbody id="tb"></tbody></table>
+    <p id="upd"><small></small></p>
+  </div>
+</div></div>
+<script>
+let URL_='',PIN='',busy=false,cam=null,live=[],timer=null;
+const $=id=>document.getElementById(id);
+const ls=(k,v)=>{try{if(v===undefined)return localStorage.getItem(k)||'';localStorage.setItem(k,v)}catch(e){return ''}};
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function api(fn,extra){
+  const q=new URLSearchParams(Object.assign({api:fn,pin:PIN},extra||{}));
+  return fetch(URL_+'?'+q.toString()).then(r=>r.json());
+}
+window.onload=function(){
+  $('pin').value=ls('syp_pin');
+  if($('pin').value) unlock(true);
+};
+function unlock(silent){
+  URL_=$('url').value.trim(); PIN=$('pin').value;
+  api('checkPin').then(ok=>{
+    if(ok!==true){ if(!silent)$('gerr').textContent='Wrong PIN or wrong URL'; return;}
+    ls('syp_url',URL_); ls('syp_pin',PIN);
+    $('gate').style.display='none'; $('app').style.display='block'; startCam();
+  }).catch(e=>{ if(!silent)$('gerr').textContent='Cannot reach the web app: '+e; });
+}
+function tab(n){
+  $('p1').style.display=n==1?'block':'none'; $('p2').style.display=n==2?'block':'none';
+  $('tb1').className=n==1?'on':''; $('tb2').className=n==2?'on':'';
+  clearInterval(timer);
+  if(n==2){loadLive(); timer=setInterval(loadLive,5000);}
+}
+function extractId(t){const m=String(t).toUpperCase().match(/SYP-[A-Z0-9]{8}/); return m?m[0]:String(t).trim().toUpperCase();}
+function startCam(){
+  cam=new Html5Qrcode('reader');
+  cam.start({facingMode:'environment'},{fps:15,qrbox:250},t=>check(t)).catch(e=>alert('Camera error: '+e));
+}
+let lastId='',lastT=0;
+function beep(ok){try{const c=new (window.AudioContext||window.webkitAudioContext)(),o=c.createOscillator(),g=c.createGain();o.connect(g);g.connect(c.destination);o.frequency.value=ok?880:300;g.gain.value=0.2;o.start();o.stop(c.currentTime+(ok?0.15:0.4));}catch(e){}}
+function check(t){
+  const id=extractId(t); if(busy||!id)return;
+  if(id===lastId && Date.now()-lastT<5000)return;   // same QR still in view: ignore
+  lastId=id; lastT=Date.now(); busy=true;
+  api('verify',{id:id}).then(r=>{
+    const d=$('res'); d.className=r.status; d.style.display='block';
+    d.innerHTML=(r.status==='OK'?'\u2705 ':r.status==='USED'?'\u26A0\uFE0F ':'\u274C ')+(r.name?esc(r.name)+'<br>':'')+esc(r.msg);
+    beep(r.status==='OK');
+    if(navigator.vibrate)navigator.vibrate(r.status==='OK'?100:[200,100,200]);
+    setTimeout(()=>{busy=false},1200);
+  }).catch(e=>{alert(e);busy=false;});
+}
+function loadLive(){
+  api('live').then(r=>{
+    if(r.error)return;
+    $('sp').textContent=r.paid; $('sc').textContent=r.present; $('sa').textContent=r.paid-r.present;
+    live=r.rows; draw(); $('upd').innerHTML='<small>Auto-refresh every 5s \u2022 '+new Date().toLocaleTimeString()+'</small>';
+  });
+}
+function draw(){
+  const q=$('q').value.toLowerCase();
+  $('tb').innerHTML=live.filter(r=>(String(r.name)+' '+r.id).toLowerCase().indexOf(q)>=0).map(r=>
+    '<tr><td>'+esc(r.name)+'</td><td>'+esc(r.id)+'</td><td class="'+(r.status=='Present'?'P':'A')+'">'+r.status+'</td><td>'+esc(r.time)+'</td></tr>').join('');
+}
+</script></body></html>
